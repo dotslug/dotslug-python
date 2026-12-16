@@ -230,9 +230,12 @@ _VALID_TLD_PRESETS = frozenset({"core", "brand", "tech", "creator", "all"})
 _VALID_HANDLE_PRESETS = frozenset({"core", "dev", "creator", "social", "all"})
 _VALID_TLD_RE = re.compile(r"[a-z]{2,24}")
 _UTC_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
+_ASCII_PRINTABLE_URL_RE = re.compile(r"[\x21-\x7e]+")
+_RAW_HTTP_AUTH_RE = re.compile(r"https?://([^/?#]+)(?:[/?#]|$)", re.IGNORECASE)
 _HOST_RE = re.compile(
-    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
 )
+_NUMERIC_DOT_RE = re.compile(r"[\d.]+")
 _SUMMARY_FIELDS = (
     "availableDomains",
     "takenDomains",
@@ -258,10 +261,38 @@ def _is_non_negative_int(value: Any) -> bool:
 
 
 def _is_http_url(value: Any) -> bool:
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not _ASCII_PRINTABLE_URL_RE.fullmatch(value):
         return False
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    auth_match = _RAW_HTTP_AUTH_RE.match(value)
+    if not auth_match:
         return False
+    authority = auth_match.group(1)
+    if "@" in authority:
+        return False
+    raw_host = authority
+    if authority.startswith("["):
+        close_idx = authority.find("]")
+        if close_idx <= 1:
+            return False
+        raw_host = authority[: close_idx + 1]
+        rest = authority[close_idx + 1 :]
+        if rest:
+            if not re.fullmatch(r":\d+", rest):
+                return False
+            p = int(rest[1:])
+            if p < 1 or p > 65535:
+                return False
+    elif ":" in authority:
+        colon_idx = authority.find(":")
+        if colon_idx == 0 or authority.find(":", colon_idx + 1) != -1:
+            return False
+        port_str = authority[colon_idx + 1 :]
+        if not re.fullmatch(r"\d+", port_str):
+            return False
+        p = int(port_str)
+        if p < 1 or p > 65535:
+            return False
+        raw_host = authority[:colon_idx]
     try:
         parsed = urlsplit(value)
         port = parsed.port
@@ -272,12 +303,18 @@ def _is_http_url(value: Any) -> bool:
     host = parsed.hostname
     if not host:
         return False
-    if ":" in host:
+    if raw_host.startswith("["):
         try:
             ipaddress.IPv6Address(host)
         except ValueError:
             return False
-    elif not _HOST_RE.fullmatch(host):
+    elif _NUMERIC_DOT_RE.fullmatch(raw_host) or _NUMERIC_DOT_RE.fullmatch(host):
+        try:
+            ipaddress.IPv4Address(raw_host)
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return False
+    elif not _HOST_RE.fullmatch(raw_host) or not _HOST_RE.fullmatch(host):
         return False
     return port is None or 1 <= port <= 65535
 

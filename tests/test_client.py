@@ -478,13 +478,32 @@ def test_refund_status_header_and_batch_severity() -> None:
         with pytest.raises(APIError):
             trailing_nl_client.check("a")
 
-    for bad_url in ("https://bad host/", "https://:443/", "https://example.com:bad/", "https://example.com:0/"):
+    for bad_url in (
+        "https://bad host/",
+        "https://:443/",
+        "https://example.com:bad/",
+        "https://example.com:0/",
+        "https:///example.com",
+        "https:example.com/path",
+        "https://999.999.999.999/",
+        "https://bücher.example/",
+        "https://ex\tample.com/",
+        "https://example.com/a b",
+        "https://example.com/\n",
+    ):
         bad_url_res = name_response("a")
         bad_url_res["handles"][0]["profileUrl"] = bad_url
         bad_url_client, _ = make_client(lambda _body, payload=bad_url_res: httpx.Response(200, json=payload))
         with bad_url_client:
             with pytest.raises(APIError):
                 bad_url_client.check("a")
+
+    ipv6_res = name_response("a")
+    ipv6_res["handles"][0]["profileUrl"] = "https://[::1]:443/ok"
+    ipv6_client, _ = make_client(lambda _body: httpx.Response(200, json=ipv6_res))
+    with ipv6_client:
+        ok = ipv6_client.check("a")
+    assert ok.handles[0]["profileUrl"] == "https://[::1]:443/ok"
 
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
