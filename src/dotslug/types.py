@@ -8,6 +8,7 @@ AvailabilityStatus = Literal["available", "taken", "uncertain"]
 TldPreset = Literal["core", "brand", "tech", "creator", "all"]
 HandlePreset = Literal["core", "dev", "creator", "social", "all"]
 Plan = Literal["anonymous", "free", "prepaid"]
+RefundStatus = Literal["open", "refund_uncertain", "debit_uncertain"]
 
 RegistrarId = Literal[
     "cloudflare",

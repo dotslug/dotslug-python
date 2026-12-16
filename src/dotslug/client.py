@@ -38,14 +38,17 @@ class Usage:
     remaining: Optional[int] = None
     plan: Optional[str] = None
     units_charged: Optional[int] = None
+    refund_status: Optional[str] = None
     warning: Optional[str] = None
 
     @classmethod
     def from_headers(cls, headers: httpx.Headers) -> Usage:
+        refund_status = (headers.get("x-dotslug-refund-status") or "").strip() or None
         return cls(
             remaining=_parse_int(headers.get("x-dotslug-remaining")),
             plan=headers.get("x-dotslug-plan") or None,
             units_charged=_parse_int(headers.get("x-dotslug-units-charged")),
+            refund_status=refund_status,
             warning=headers.get("x-dotslug-warning") or None,
         )
 
@@ -276,15 +279,32 @@ def _chunk_size(
     return min(chunk_size, limit)
 
 
+_REFUND_STATUS_RANK = {
+    "open": 1,
+    "refund_uncertain": 2,
+    "debit_uncertain": 3,
+}
+
+
+def _pick_higher_refund_status(a: Optional[str], b: Optional[str]) -> Optional[str]:
+    if not a:
+        return b
+    if not b:
+        return a
+    return b if _REFUND_STATUS_RANK.get(b, 0) > _REFUND_STATUS_RANK.get(a, 0) else a
+
+
 def _merge_batches(parts: list[tuple[dict[str, Any], Usage]]) -> BatchResult:
     results: list[Any] = []
     duration = 0.0
     units: int | None = None
+    refund_status: str | None = None
     for data, usage in parts:
         results.extend(data.get("results", []))
         duration += float(data.get("durationMs", 0) or 0)
         if usage.units_charged is not None:
             units = (units or 0) + usage.units_charged
+        refund_status = _pick_higher_refund_status(refund_status, usage.refund_status)
     last = parts[-1][1]
     merged: dict[str, Any] = {"results": results, "count": len(results), "durationMs": duration}
     return BatchResult(
@@ -293,6 +313,7 @@ def _merge_batches(parts: list[tuple[dict[str, Any], Usage]]) -> BatchResult:
             remaining=last.remaining,
             plan=last.plan,
             units_charged=units,
+            refund_status=refund_status,
             warning=last.warning,
         ),
     )

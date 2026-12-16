@@ -252,6 +252,31 @@ def test_check_all_chunks_by_50_and_10_with_deep_social() -> None:
     assert [len(b["names"]) for b in rec.bodies] == [3, 3, 1]
 
 
+def test_refund_status_header_and_batch_severity() -> None:
+    statuses = iter(["refund_uncertain", "debit_uncertain", "open", ""])
+
+    def handler(body: Dict[str, Any]) -> httpx.Response:
+        if "names" in body:
+            status = next(statuses)
+            headers = dict(QUOTA_HEADERS, **{"X-Dotslug-Units-Charged": str(len(body["names"]))})
+            if status:
+                headers["X-Dotslug-Refund-Status"] = status
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers=headers,
+            )
+        headers = dict(QUOTA_HEADERS, **{"X-Dotslug-Refund-Status": "open"})
+        return httpx.Response(200, json=name_response(body["name"]), headers=headers)
+
+    client, _ = make_client(handler)
+    with client:
+        single = client.check("launchgrid")
+        assert single.usage.refund_status == "open"
+        merged = client.check_all([f"n{i}" for i in range(160)])
+    assert merged.usage.refund_status == "debit_uncertain"
+
+
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {
         "code": code,
