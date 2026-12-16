@@ -1,0 +1,353 @@
+import asyncio
+import json
+from typing import Any, Callable, Dict, List
+
+import httpx
+import pytest
+
+import dotslug
+from dotslug import (
+    APIError,
+    AsyncDotslugClient,
+    AuthenticationError,
+    DotslugClient,
+    DotslugError,
+    InsufficientCreditsError,
+    RateLimitError,
+    available_domains,
+    best_three_year_quote,
+    three_year_total_usd,
+    uncertain_handles,
+)
+
+
+def quote(registrar: str, first: float, renewal: float, at_cost: bool = False) -> Dict[str, Any]:
+    return {
+        "registrar": registrar,
+        "registrarName": registrar.title(),
+        "tld": "com",
+        "firstYearUsd": first,
+        "renewalUsd": renewal,
+        "currency": "USD",
+        "atCost": at_cost,
+        "buyUrl": f"https://{registrar}.example/buy",
+    }
+
+
+def name_response(name: str) -> Dict[str, Any]:
+    return {
+        "query": name,
+        "slug": name,
+        "requestedTld": None,
+        "domains": [
+            {
+                "domain": f"{name}.com",
+                "tld": "com",
+                "status": "available",
+                "method": "rdap",
+                "cached": False,
+                "checkedAt": "2026-12-16T00:00:00.000Z",
+                "latencyMs": 120,
+                "registrars": [quote("porkbun", 11.08, 11.08), quote("cloudflare", 10.44, 10.44, True)],
+                "cheapestFirstYear": quote("cloudflare", 10.44, 10.44, True),
+                "cheapestRenewal": quote("cloudflare", 10.44, 10.44, True),
+                "vaneformSlug": None,
+                "vaneformUrl": None,
+            },
+            {
+                "domain": f"{name}.ai",
+                "tld": "ai",
+                "status": "taken",
+                "method": "dns",
+                "cached": True,
+                "checkedAt": "2026-12-16T00:00:00.000Z",
+                "latencyMs": 3,
+                "registrars": [],
+                "cheapestFirstYear": None,
+                "cheapestRenewal": None,
+                "vaneformSlug": None,
+                "vaneformUrl": None,
+            },
+        ],
+        "handles": [
+            {
+                "platform": "github",
+                "platformLabel": "GitHub",
+                "handle": name,
+                "status": "uncertain",
+                "profileUrl": f"https://github.com/{name}",
+                "method": "api",
+                "cached": False,
+                "checkedAt": "2026-12-16T00:00:00.000Z",
+                "latencyMs": 50,
+                "reason": "timeout",
+            }
+        ],
+        "summary": {
+            "availableDomains": 1,
+            "takenDomains": 1,
+            "uncertainDomains": 0,
+            "availableHandles": 0,
+            "takenHandles": 0,
+            "uncertainHandles": 1,
+        },
+        "checkedAt": "2026-12-16T00:00:00.000Z",
+        "durationMs": 200,
+        "meta": {"unitsCharged": 1},
+    }
+
+
+QUOTA_HEADERS = {
+    "X-Dotslug-Remaining": "14",
+    "X-Dotslug-Plan": "anonymous",
+    "X-Dotslug-Units-Charged": "1",
+}
+
+
+class Recorder:
+    def __init__(self, handler: Callable[[Dict[str, Any]], httpx.Response]) -> None:
+        self.requests: List[httpx.Request] = []
+        self.bodies: List[Dict[str, Any]] = []
+        self._handler = handler
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        return self._handler(body)
+
+
+def echo_handler(body: Dict[str, Any]) -> httpx.Response:
+    if "names" in body:
+        payload = {
+            "results": [name_response(n) for n in body["names"]],
+            "count": len(body["names"]),
+            "durationMs": 10,
+        }
+        headers = dict(QUOTA_HEADERS, **{"X-Dotslug-Units-Charged": str(len(body["names"]))})
+        return httpx.Response(200, json=payload, headers=headers)
+    return httpx.Response(200, json=name_response(body["name"]), headers=QUOTA_HEADERS)
+
+
+@pytest.fixture(autouse=True)
+def _no_env_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DOTSLUG_API_KEY", raising=False)
+
+
+def make_client(handler: Callable[[Dict[str, Any]], httpx.Response] = echo_handler, **kwargs: Any):
+    recorder = Recorder(handler)
+    client = DotslugClient(transport=httpx.MockTransport(recorder), **kwargs)
+    return client, recorder
+
+
+def test_single_check_maps_options_and_usage() -> None:
+    client, rec = make_client()
+    with client:
+        result = client.check(
+            "launchgrid",
+            tlds=["com", ".AI"],
+            handles=["github"],
+            handle_preset="core",
+            deep_social=False,
+            include_domains=True,
+            force_refresh=None,
+        )
+    req = rec.requests[0]
+    assert req.method == "POST"
+    assert str(req.url) == "https://dotslug.com/api/v1/check"
+    assert rec.bodies[0] == {
+        "name": "launchgrid",
+        "tlds": ["com", "ai"],
+        "handles": ["github"],
+        "handlePreset": "core",
+        "deepSocial": False,
+        "includeDomains": True,
+    }
+    assert result["slug"] == "launchgrid"
+    assert result.summary["availableDomains"] == 1
+    assert result.usage == dotslug.Usage(remaining=14, plan="anonymous", units_charged=1, warning=None)
+    assert [d["domain"] for d in available_domains(result)] == ["launchgrid.com"]
+    assert [h["platform"] for h in uncertain_handles(result.data)] == ["github"]
+
+
+def test_anonymous_headers_and_user_agent() -> None:
+    client, rec = make_client()
+    with client:
+        assert client.has_api_key is False
+        client.check("x", handles=[])
+    headers = rec.requests[0].headers
+    assert "authorization" not in headers
+    assert headers["user-agent"] == f"dotslug-python/{dotslug.__version__}"
+    assert rec.bodies[0]["handles"] == []
+
+
+def test_api_key_from_env_and_custom_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOTSLUG_API_KEY", "dsl_live_test")
+    client, rec = make_client(base_url="https://staging.example/", headers={"X-Extra": "1"})
+    with client:
+        client.check("x")
+    req = rec.requests[0]
+    assert req.headers["authorization"] == "Bearer dsl_live_test"
+    assert req.headers["x-extra"] == "1"
+    assert str(req.url) == "https://staging.example/api/v1/check"
+
+
+def test_injected_httpx_client_is_not_closed() -> None:
+    rec = Recorder(echo_handler)
+    http = httpx.Client(transport=httpx.MockTransport(rec))
+    with DotslugClient(api_key="dsl_live_k", client=http) as client:
+        client.check("x")
+    assert not http.is_closed
+    assert rec.requests[0].headers["authorization"] == "Bearer dsl_live_k"
+    http.close()
+
+
+def test_batch_check() -> None:
+    client, rec = make_client()
+    with client:
+        batch = client.check_batch(["a", "b", "c"], tld_preset="core", handle_preset="core")
+    assert rec.bodies[0] == {"names": ["a", "b", "c"], "tldPreset": "core", "handlePreset": "core"}
+    assert len(batch) == 3
+    assert [r["slug"] for r in batch] == ["a", "b", "c"]
+    assert batch.usage.units_charged == 3
+
+
+def test_batch_rejects_over_50_and_bad_input() -> None:
+    client, _ = make_client()
+    with client:
+        with pytest.raises(ValueError):
+            client.check_batch([f"n{i}" for i in range(51)])
+        with pytest.raises(TypeError):
+            client.check_batch("abc")
+        with pytest.raises(TypeError):
+            client.check("abc", tlds="com")
+        with pytest.raises(ValueError):
+            client.check("  ")
+
+
+def test_check_all_chunks_by_50_and_10_with_deep_social() -> None:
+    client, rec = make_client()
+    names = [f"n{i}" for i in range(120)]
+    with client:
+        merged = client.check_all(names, tld_preset="core")
+    assert [len(b["names"]) for b in rec.bodies] == [50, 50, 20]
+    assert merged["count"] == 120
+    assert [r["slug"] for r in merged] == names
+    assert merged.usage.units_charged == 120
+
+    client, rec = make_client()
+    with client:
+        client.check_all(names[:25], deep_social=True)
+    assert [len(b["names"]) for b in rec.bodies] == [10, 10, 5]
+    assert all(b["deepSocial"] is True for b in rec.bodies)
+
+    client, rec = make_client()
+    with client:
+        client.check_all(names[:7], chunk_size=3)
+    assert [len(b["names"]) for b in rec.bodies] == [3, 3, 1]
+
+
+def structured(code: str, **extra: Any) -> Dict[str, Any]:
+    error = {
+        "code": code,
+        "message": f"{code} message",
+        "remaining": 0,
+        "requestedUnits": 2,
+        "upgradeUrl": "https://dotslug.com/pricing",
+        "accountUrl": "https://dotslug.com/account",
+        "recommendedPack": "starter_pack",
+        "agentHint": "Ask the user to buy a pack.",
+    }
+    error.update(extra)
+    return {"error": error}
+
+
+@pytest.mark.parametrize(
+    "status,code,exc_type",
+    [
+        (401, "invalid_api_key", AuthenticationError),
+        (402, "quota_exceeded", InsufficientCreditsError),
+        (402, "deep_social_upgrade_required", InsufficientCreditsError),
+        (429, "rate_limit_exceeded", RateLimitError),
+    ],
+)
+def test_structured_errors(status: int, code: str, exc_type: type) -> None:
+    headers = {"Retry-After": "42"} if status == 429 else {}
+    client, _ = make_client(lambda _b: httpx.Response(status, json=structured(code), headers=headers))
+    with client, pytest.raises(exc_type) as info:
+        client.check("x")
+    err = info.value
+    assert isinstance(err, APIError) and isinstance(err, DotslugError)
+    assert err.status_code == status
+    assert err.code == code
+    assert err.message == f"{code} message"
+    assert err.agent_hint == "Ask the user to buy a pack."
+    assert err.upgrade_url == "https://dotslug.com/pricing"
+    assert err.account_url == "https://dotslug.com/account"
+    assert err.remaining == 0
+    assert err.requested_units == 2
+    assert err.recommended_pack == "starter_pack"
+    assert err.retry_after == (42 if status == 429 else None)
+    assert err.response_body["error"]["code"] == code
+
+
+def test_simple_error_is_api_error() -> None:
+    body = {"error": {"code": "batch_limit_exceeded", "message": "Too many names"}}
+    client, _ = make_client(lambda _b: httpx.Response(400, json=body))
+    with client, pytest.raises(APIError) as info:
+        client.check_batch(["a", "b", "c", "d"])
+    err = info.value
+    assert type(err) is APIError
+    assert err.code == "batch_limit_exceeded"
+    assert err.message == "Too many names"
+    assert err.agent_hint is None
+
+
+def test_non_json_error_uses_first_200_chars() -> None:
+    text = "<html>" + "x" * 500
+    client, _ = make_client(lambda _b: httpx.Response(502, text=text))
+    with client, pytest.raises(APIError) as info:
+        client.check("x")
+    err = info.value
+    assert err.status_code == 502
+    assert err.code is None
+    assert err.message == text[:200]
+
+
+def test_invalid_json_success_raises() -> None:
+    client, _ = make_client(lambda _b: httpx.Response(200, text="not json"))
+    with client, pytest.raises(APIError):
+        client.check("x")
+
+
+def test_three_year_helpers() -> None:
+    domain = name_response("a")["domains"][0]
+    assert three_year_total_usd(quote("x", 10.0, 12.345)) == 34.69
+    best = best_three_year_quote(domain)
+    assert best is not None and best["registrar"] == "cloudflare"
+    tie = {"registrars": [quote("porkbun", 10, 10), quote("cloudflare", 10, 10, True)]}
+    assert best_three_year_quote(tie)["registrar"] == "cloudflare"
+    assert best_three_year_quote(name_response("a")["domains"][1]) is None
+
+
+def test_async_client_check_batch_and_errors() -> None:
+    async def run() -> None:
+        rec = Recorder(echo_handler)
+        async with AsyncDotslugClient(api_key="dsl_live_a", transport=httpx.MockTransport(rec)) as client:
+            single = await client.check("launchgrid", tld_preset="core")
+            merged = await client.check_all([f"n{i}" for i in range(55)])
+        assert single["slug"] == "launchgrid"
+        assert single.usage.plan == "anonymous"
+        assert merged["count"] == 55
+        assert [len(b["names"]) for b in rec.bodies[1:]] == [50, 5]
+        assert rec.requests[0].headers["authorization"] == "Bearer dsl_live_a"
+
+        failing = httpx.MockTransport(
+            lambda _r: httpx.Response(429, json=structured("rate_limit_exceeded"), headers={"Retry-After": "7"})
+        )
+        async with AsyncDotslugClient(transport=failing) as client:
+            with pytest.raises(RateLimitError) as info:
+                await client.check("x")
+        assert info.value.retry_after == 7
+
+    asyncio.run(run())
