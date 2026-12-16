@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterator, List, Mapping, Optional, Sequence
@@ -141,7 +142,7 @@ def _build_api_exception(response: httpx.Response) -> APIError:
     body: Any = None
     try:
         body = response.json()
-    except (ValueError, UnicodeDecodeError, httpx.HTTPError):
+    except (ValueError, UnicodeDecodeError, RecursionError, httpx.HTTPError):
         body = None
 
     error_obj = body.get("error") if isinstance(body, dict) else None
@@ -162,7 +163,7 @@ def _build_api_exception(response: httpx.Response) -> APIError:
     else:
         try:
             text = response.text.strip()
-        except (UnicodeDecodeError, httpx.HTTPError):
+        except (UnicodeDecodeError, RecursionError, httpx.HTTPError):
             text = ""
         message = text[:200] if text else f"Dotslug API returned HTTP {status_code}."
         kwargs = {}
@@ -190,10 +191,10 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
     usage = Usage.from_headers(response.headers)
     try:
         data = response.json()
-    except (ValueError, UnicodeDecodeError, httpx.HTTPError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError, httpx.HTTPError) as exc:
         try:
             raw_preview = response.text[:200] or None
-        except (UnicodeDecodeError, httpx.HTTPError):
+        except (UnicodeDecodeError, RecursionError, httpx.HTTPError):
             raw_preview = None
         raise APIError(
             f"Dotslug API returned invalid JSON (HTTP {response.status_code}).",
@@ -211,9 +212,23 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
     return data
 
 
+_MAX_SAFE_INT = (2**53) - 1
 _VALID_STATUSES = frozenset({"available", "taken", "uncertain"})
 _VALID_DOMAIN_METHODS = frozenset({"rdap", "whois", "dns", "upstream", "cache"})
 _VALID_HANDLE_METHODS = frozenset({"http", "registry", "api", "xfeed", "h" + "op", "proxy", "cache", "skipped"})
+_VALID_REGISTRARS = frozenset({"cloudflare", "porkbun", "spaceship", "dynadot", "namecheap", "namecom", "godaddy"})
+_VALID_HANDLE_PLATFORMS = frozenset({
+    "x", "github", "npm", "pypi", "youtube", "bluesky", "telegram", "discord",
+    "gitlab", "huggingface", "dockerhub", "crates", "rubygems", "homebrew", "devto", "hackernews",
+    "substack", "medium", "figma", "dribbble", "gumroad", "linktree", "buymeacoffee", "producthunt",
+    "tiktok", "twitch", "pinterest", "instagram", "reddit", "linkedin",
+})
+_VALID_HANDLE_CATEGORIES = frozenset({"core", "dev", "creator", "social"})
+_VALID_HANDLE_TIERS = frozenset({"direct", "xfeed", "deep_proxy"})
+_VALID_TLD_PRESETS = frozenset({"core", "brand", "tech", "creator", "all"})
+_VALID_HANDLE_PRESETS = frozenset({"core", "dev", "creator", "social", "all"})
+_VALID_TLD_RE = re.compile(r"^[a-z]{2,24}$")
+_UTC_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 _SUMMARY_FIELDS = (
     "availableDomains",
     "takenDomains",
@@ -235,7 +250,7 @@ def _is_non_negative_finite(value: Any) -> bool:
 
 
 def _is_non_negative_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_SAFE_INT
 
 
 def _is_http_url(value: Any) -> bool:
@@ -249,24 +264,27 @@ def _is_http_url(value: Any) -> bool:
 
 
 def _is_iso_datetime(value: Any) -> bool:
-    if not isinstance(value, str) or "T" not in value:
+    if not isinstance(value, str) or not _UTC_DATETIME_RE.match(value):
         return False
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
     except ValueError:
         return False
     return parsed.tzinfo is not None
 
 
 def _is_valid_quote(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    registrar = value.get("registrar")
+    tld = value.get("tld")
     return (
-        isinstance(value, dict)
-        and isinstance(value.get("registrar"), str)
-        and bool(value.get("registrar"))
+        isinstance(registrar, str)
+        and registrar in _VALID_REGISTRARS
         and isinstance(value.get("registrarName"), str)
         and bool(value.get("registrarName"))
-        and isinstance(value.get("tld"), str)
-        and bool(value.get("tld"))
+        and isinstance(tld, str)
+        and bool(_VALID_TLD_RE.match(tld))
         and _is_non_negative_finite(value.get("firstYearUsd"))
         and _is_non_negative_finite(value.get("renewalUsd"))
         and value.get("currency") == "USD"
@@ -280,17 +298,31 @@ def _is_valid_summary(value: Any) -> bool:
     return isinstance(value, dict) and all(_is_non_negative_int(value.get(k)) for k in _SUMMARY_FIELDS)
 
 
+def _is_valid_meta(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    tld_preset = value.get("tldPreset")
+    handle_preset = value.get("handlePreset")
+    return (
+        ("tldPreset" not in value or (isinstance(tld_preset, str) and tld_preset in _VALID_TLD_PRESETS))
+        and ("handlePreset" not in value or (isinstance(handle_preset, str) and handle_preset in _VALID_HANDLE_PRESETS))
+        and ("deepSocialIncluded" not in value or isinstance(value["deepSocialIncluded"], bool))
+        and ("unitsCharged" not in value or _is_non_negative_int(value["unitsCharged"]))
+    )
+
+
 def _is_valid_domain_result(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
+    tld = value.get("tld")
     status = value.get("status")
     method = value.get("method")
     registrars = value.get("registrars")
     return (
         isinstance(value.get("domain"), str)
         and bool(value.get("domain"))
-        and isinstance(value.get("tld"), str)
-        and bool(value.get("tld"))
+        and isinstance(tld, str)
+        and bool(_VALID_TLD_RE.match(tld))
         and isinstance(status, str)
         and status in _VALID_STATUSES
         and isinstance(method, str)
@@ -315,11 +347,14 @@ def _is_valid_domain_result(value: Any) -> bool:
 def _is_valid_handle_result(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
+    platform = value.get("platform")
     status = value.get("status")
     method = value.get("method")
+    category = value.get("category")
+    tier = value.get("tier")
     return (
-        isinstance(value.get("platform"), str)
-        and bool(value.get("platform"))
+        isinstance(platform, str)
+        and platform in _VALID_HANDLE_PLATFORMS
         and isinstance(value.get("platformLabel"), str)
         and bool(value.get("platformLabel"))
         and isinstance(value.get("handle"), str)
@@ -332,8 +367,8 @@ def _is_valid_handle_result(value: Any) -> bool:
         and isinstance(value.get("cached"), bool)
         and _is_iso_datetime(value.get("checkedAt"))
         and _is_non_negative_finite(value.get("latencyMs"))
-        and ("category" not in value or isinstance(value["category"], str))
-        and ("tier" not in value or isinstance(value["tier"], str))
+        and ("category" not in value or (isinstance(category, str) and category in _VALID_HANDLE_CATEGORIES))
+        and ("tier" not in value or (isinstance(tier, str) and tier in _VALID_HANDLE_TIERS))
         and ("reason" not in value or isinstance(value["reason"], str))
     )
 
@@ -343,6 +378,7 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         return False
     query = data.get("query")
     slug = data.get("slug")
+    req_tld = data.get("requestedTld")
     domains = data.get("domains")
     handles = data.get("handles")
     return (
@@ -352,10 +388,7 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         and isinstance(slug, str)
         and bool(slug.strip())
         and "requestedTld" in data
-        and (
-            data["requestedTld"] is None
-            or (isinstance(data["requestedTld"], str) and bool(data["requestedTld"]))
-        )
+        and (req_tld is None or (isinstance(req_tld, str) and bool(_VALID_TLD_RE.match(req_tld))))
         and _is_valid_summary(data.get("summary"))
         and _is_iso_datetime(data.get("checkedAt"))
         and _is_non_negative_finite(data.get("durationMs"))
@@ -363,7 +396,7 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         and all(_is_valid_domain_result(item) for item in domains)
         and isinstance(handles, list)
         and all(_is_valid_handle_result(item) for item in handles)
-        and ("meta" not in data or isinstance(data["meta"], dict))
+        and ("meta" not in data or _is_valid_meta(data["meta"]))
     )
 
 
@@ -738,6 +771,9 @@ class DotslugClient(_BaseDotslugClient):
                 if usages:
                     exc.completed_usage = _merge_usage(usages)
                 raise
+            except Exception as exc:
+                completed = _merge_usage(usages) if usages else None
+                raise DotslugError(f"Dotslug check_all failed: {exc}", completed_usage=completed) from exc
             parts.append((dict(batch.data), batch.usage))
             usages.append(batch.usage)
         return _merge_batches(parts)
@@ -888,6 +924,9 @@ class AsyncDotslugClient(_BaseDotslugClient):
                 if usages:
                     exc.completed_usage = _merge_usage(usages)
                 raise
+            except Exception as exc:
+                completed = _merge_usage(usages) if usages else None
+                raise DotslugError(f"Dotslug check_all failed: {exc}", completed_usage=completed) from exc
             parts.append((dict(batch.data), batch.usage))
             usages.append(batch.usage)
         return _merge_batches(parts)

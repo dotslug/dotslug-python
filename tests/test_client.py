@@ -457,6 +457,20 @@ def test_refund_status_header_and_batch_severity() -> None:
     assert unhashable_exc.value.completed_usage is not None
     assert unhashable_exc.value.completed_usage.units_charged == 50
 
+    bad_tld_client, _ = make_client(
+        lambda _body: httpx.Response(200, json={**name_response("a"), "requestedTld": "x!"})
+    )
+    with bad_tld_client:
+        with pytest.raises(APIError):
+            bad_tld_client.check("a")
+
+    offset_dt_client, _ = make_client(
+        lambda _body: httpx.Response(200, json={**name_response("a"), "checkedAt": "2026-12-16T00:00:00+02:00"})
+    )
+    with offset_dt_client:
+        with pytest.raises(APIError):
+            offset_dt_client.check("a")
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {
