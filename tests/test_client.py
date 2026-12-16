@@ -471,6 +471,21 @@ def test_refund_status_header_and_batch_severity() -> None:
         with pytest.raises(APIError):
             offset_dt_client.check("a")
 
+    trailing_nl_client, _ = make_client(
+        lambda _body: httpx.Response(200, json={**name_response("a"), "requestedTld": "com\n"})
+    )
+    with trailing_nl_client:
+        with pytest.raises(APIError):
+            trailing_nl_client.check("a")
+
+    for bad_url in ("https://bad host/", "https://:443/", "https://example.com:bad/", "https://example.com:0/"):
+        bad_url_res = name_response("a")
+        bad_url_res["handles"][0]["profileUrl"] = bad_url
+        bad_url_client, _ = make_client(lambda _body, payload=bad_url_res: httpx.Response(200, json=payload))
+        with bad_url_client:
+            with pytest.raises(APIError):
+                bad_url_client.check("a")
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {

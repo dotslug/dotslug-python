@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import re
@@ -227,8 +228,11 @@ _VALID_HANDLE_CATEGORIES = frozenset({"core", "dev", "creator", "social"})
 _VALID_HANDLE_TIERS = frozenset({"direct", "xfeed", "deep_proxy"})
 _VALID_TLD_PRESETS = frozenset({"core", "brand", "tech", "creator", "all"})
 _VALID_HANDLE_PRESETS = frozenset({"core", "dev", "creator", "social", "all"})
-_VALID_TLD_RE = re.compile(r"^[a-z]{2,24}$")
-_UTC_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+_VALID_TLD_RE = re.compile(r"[a-z]{2,24}")
+_UTC_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
+_HOST_RE = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+)
 _SUMMARY_FIELDS = (
     "availableDomains",
     "takenDomains",
@@ -256,15 +260,30 @@ def _is_non_negative_int(value: Any) -> bool:
 def _is_http_url(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return False
     try:
         parsed = urlsplit(value)
+        port = parsed.port
     except ValueError:
         return False
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    host = parsed.hostname
+    if not host:
+        return False
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+    elif not _HOST_RE.fullmatch(host):
+        return False
+    return port is None or 1 <= port <= 65535
 
 
 def _is_iso_datetime(value: Any) -> bool:
-    if not isinstance(value, str) or not _UTC_DATETIME_RE.match(value):
+    if not isinstance(value, str) or not _UTC_DATETIME_RE.fullmatch(value):
         return False
     try:
         parsed = datetime.fromisoformat(value[:-1] + "+00:00")
@@ -284,7 +303,7 @@ def _is_valid_quote(value: Any) -> bool:
         and isinstance(value.get("registrarName"), str)
         and bool(value.get("registrarName"))
         and isinstance(tld, str)
-        and bool(_VALID_TLD_RE.match(tld))
+        and bool(_VALID_TLD_RE.fullmatch(tld))
         and _is_non_negative_finite(value.get("firstYearUsd"))
         and _is_non_negative_finite(value.get("renewalUsd"))
         and value.get("currency") == "USD"
@@ -322,7 +341,7 @@ def _is_valid_domain_result(value: Any) -> bool:
         isinstance(value.get("domain"), str)
         and bool(value.get("domain"))
         and isinstance(tld, str)
-        and bool(_VALID_TLD_RE.match(tld))
+        and bool(_VALID_TLD_RE.fullmatch(tld))
         and isinstance(status, str)
         and status in _VALID_STATUSES
         and isinstance(method, str)
@@ -388,7 +407,7 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         and isinstance(slug, str)
         and bool(slug.strip())
         and "requestedTld" in data
-        and (req_tld is None or (isinstance(req_tld, str) and bool(_VALID_TLD_RE.match(req_tld))))
+        and (req_tld is None or (isinstance(req_tld, str) and bool(_VALID_TLD_RE.fullmatch(req_tld))))
         and _is_valid_summary(data.get("summary"))
         and _is_iso_datetime(data.get("checkedAt"))
         and _is_non_negative_finite(data.get("durationMs"))
