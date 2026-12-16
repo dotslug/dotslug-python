@@ -209,13 +209,17 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
     return data
 
 
+_VALID_STATUSES = frozenset({"available", "taken", "uncertain"})
+
+
 def _is_non_negative_finite(value: Any) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value >= 0
-    )
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        fval = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(fval) and fval >= 0
 
 
 def _is_valid_domain_result(value: Any) -> bool:
@@ -225,8 +229,23 @@ def _is_valid_domain_result(value: Any) -> bool:
         and bool(value.get("domain"))
         and isinstance(value.get("tld"), str)
         and bool(value.get("tld"))
-        and isinstance(value.get("status"), str)
-        and bool(value.get("status"))
+        and value.get("status") in _VALID_STATUSES
+        and isinstance(value.get("method"), str)
+        and bool(value.get("method"))
+        and isinstance(value.get("cached"), bool)
+        and isinstance(value.get("checkedAt"), str)
+        and bool(value.get("checkedAt").strip())
+        and _is_non_negative_finite(value.get("latencyMs"))
+        and isinstance(value.get("registrars"), list)
+        and all(isinstance(q, dict) for q in value["registrars"])
+        and "cheapestFirstYear" in value
+        and (value["cheapestFirstYear"] is None or isinstance(value["cheapestFirstYear"], dict))
+        and "cheapestRenewal" in value
+        and (value["cheapestRenewal"] is None or isinstance(value["cheapestRenewal"], dict))
+        and "vaneformSlug" in value
+        and (value["vaneformSlug"] is None or isinstance(value["vaneformSlug"], str))
+        and "vaneformUrl" in value
+        and (value["vaneformUrl"] is None or isinstance(value["vaneformUrl"], str))
     )
 
 
@@ -235,9 +254,19 @@ def _is_valid_handle_result(value: Any) -> bool:
         isinstance(value, dict)
         and isinstance(value.get("platform"), str)
         and bool(value.get("platform"))
+        and isinstance(value.get("platformLabel"), str)
+        and bool(value.get("platformLabel"))
         and isinstance(value.get("handle"), str)
-        and isinstance(value.get("status"), str)
-        and bool(value.get("status"))
+        and bool(value.get("handle"))
+        and value.get("status") in _VALID_STATUSES
+        and isinstance(value.get("profileUrl"), str)
+        and bool(value.get("profileUrl"))
+        and isinstance(value.get("method"), str)
+        and bool(value.get("method"))
+        and isinstance(value.get("cached"), bool)
+        and isinstance(value.get("checkedAt"), str)
+        and bool(value.get("checkedAt").strip())
+        and _is_non_negative_finite(value.get("latencyMs"))
     )
 
 

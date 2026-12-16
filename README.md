@@ -110,8 +110,8 @@ from dotslug import (
 
 with DotslugClient() as client:
     try:
-        # Pair deep_social=True with handle_preset="all" (or "social"/"creator" or explicit deep handles);
-        # passing deep_social=True alone with default/"core"/"dev" handles resolves 0 deep handles (1 unit).
+        # Metering follows resolved targets: pair deep_social=True with handle_preset="all"|"social"|"creator"
+        # or pass explicit deep handles (producthunt, instagram, reddit, linkedin) to run Deep Social checks.
         result = client.check("launchgrid", handle_preset="all", deep_social=True)
     except AuthenticationError as exc:
         print("Check API key:", exc.code, exc.account_url)
@@ -168,7 +168,7 @@ def check_candidate_names(names: list[str]) -> list[dict]:
 - **Anonymous**: 15 units / 24h per IP, batch <= 3 (no API key required)
 - **Free key**: 100 non-expiring signup units, batch <= 5, 20 req/min
 - **Prepaid packs**: Launch `$5` = 2,500 units · Builder `$19` = 12,000 units · Scale `$49` = 40,000 units (batch <= 50)
-- **Metering**: Core 1 unit/name · Extended (>10 TLDs, >8 non-deep handles, or `force_refresh=True`) 2 units/name · Deep Social (`deep_social=True`) 3 units/name (4 with Extended) · all-uncertain = 0 units
+- **Metering**: Based on resolved targets — Core (`<= 10` TLDs, `<= 8` non-deep handles, cached, zero deep targets) = 1 unit/name · Extended (`> 10` TLDs, `> 8` non-deep handles, or `force_refresh=True`) = 2 units/name (also applies if `deep_social=True` is sent alongside Extended TLDs/options while zero deep handles resolve, e.g. with default/`"core"`/`"dev"` handles or `include_handles=False`) · Deep Social (resolved handles include any of `producthunt`, `instagram`, `reddit`, `linkedin` via `handle_preset="all"|"social"|"creator"` + `deep_social=True`, or via explicit deep `handles`) = 3 units/name (4 with Extended) · all-uncertain = 0 units (`X-Dotslug-Refund-Status` reports unresolved settlement)
 - **Links**: [Homepage](https://dotslug.com) · [Docs](https://dotslug.com/docs) · [OpenAPI](https://dotslug.com/openapi.json) · [Pricing](https://dotslug.com/pricing) · [API Keys](https://dotslug.com/account) · [MCP](https://dotslug.com/mcp) ([Setup](https://dotslug.com/mcp-server)) · CLI `npx github:dotslug/dotslug` ([github.com/dotslug/dotslug](https://github.com/dotslug/dotslug))
 
 ## License

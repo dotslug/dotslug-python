@@ -385,6 +385,43 @@ def test_refund_status_header_and_batch_severity() -> None:
         with pytest.raises(APIError):
             bad_duration_client.check("a")
 
+    overflow_calls = 0
+
+    def overflow_handler(body: Dict[str, Any]) -> httpx.Response:
+        nonlocal overflow_calls
+        overflow_calls += 1
+        if overflow_calls == 1:
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers={"X-Dotslug-Units-Charged": "50", "X-Dotslug-Refund-Status": "refund_uncertain"},
+            )
+        return httpx.Response(
+            200,
+            json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 10**400},
+        )
+
+    overflow_client, _ = make_client(overflow_handler)
+    with overflow_client:
+        with pytest.raises(APIError) as overflow_exc:
+            overflow_client.check_all([f"o{i}" for i in range(75)])
+    assert overflow_exc.value.completed_usage is not None
+    assert overflow_exc.value.completed_usage.units_charged == 50
+    assert overflow_exc.value.completed_usage.refund_status == "refund_uncertain"
+
+    bad_nested_client, _ = make_client(
+        lambda _body: httpx.Response(
+            200,
+            json={
+                **name_response("a"),
+                "handles": [{"platform": "github", "platformLabel": "GitHub", "handle": "a", "status": "available", "method": "http", "cached": False, "checkedAt": "2026-12-16T00:00:00.000Z", "latencyMs": 1}],
+            },
+        )
+    )
+    with bad_nested_client:
+        with pytest.raises(APIError):
+            bad_nested_client.check("a")
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {
