@@ -492,6 +492,9 @@ def test_refund_status_header_and_batch_severity() -> None:
         "https://example.com/\n",
         "https://[fe80::1%eth0]/",
         "https://foo.123/",
+        "https://foo.0x/",
+        "https://foo.0X./",
+        "https://0x/",
         f"https://{'a' * 63}.{'b' * 63}.{'c' * 63}.{'d' * 63}/",
     ):
         bad_url_res = name_response("a")
