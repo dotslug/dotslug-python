@@ -25,6 +25,7 @@ class DotslugError(Exception):
         recommended_pack: str | None = None,
         retry_after: int | None = None,
         usage: Usage | None = None,
+        completed_usage: Usage | None = None,
         response_body: Any = None,
     ) -> None:
         super().__init__(message)
@@ -39,6 +40,7 @@ class DotslugError(Exception):
         self.recommended_pack = recommended_pack
         self.retry_after = retry_after
         self.usage = usage
+        self.completed_usage = completed_usage
         self.response_body = response_body
 
     def __str__(self) -> str:

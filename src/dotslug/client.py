@@ -12,6 +12,7 @@ from ._version import __version__
 from .exceptions import (
     APIError,
     AuthenticationError,
+    DotslugError,
     InsufficientCreditsError,
     RateLimitError,
 )
@@ -493,17 +494,22 @@ class DotslugClient(_BaseDotslugClient):
         size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         for start in range(0, len(cleaned), size):
-            batch = self.check_batch(
-                cleaned[start : start + size],
-                tlds=tlds,
-                handles=handles,
-                tld_preset=tld_preset,
-                handle_preset=handle_preset,
-                deep_social=deep_social,
-                include_domains=include_domains,
-                include_handles=include_handles,
-                force_refresh=force_refresh,
-            )
+            try:
+                batch = self.check_batch(
+                    cleaned[start : start + size],
+                    tlds=tlds,
+                    handles=handles,
+                    tld_preset=tld_preset,
+                    handle_preset=handle_preset,
+                    deep_social=deep_social,
+                    include_domains=include_domains,
+                    include_handles=include_handles,
+                    force_refresh=force_refresh,
+                )
+            except DotslugError as exc:
+                if parts:
+                    exc.completed_usage = _merge_batches(parts).usage
+                raise
             parts.append((dict(batch.data), batch.usage))
         return _merge_batches(parts)
 
@@ -628,16 +634,21 @@ class AsyncDotslugClient(_BaseDotslugClient):
         size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         for start in range(0, len(cleaned), size):
-            batch = await self.check_batch(
-                cleaned[start : start + size],
-                tlds=tlds,
-                handles=handles,
-                tld_preset=tld_preset,
-                handle_preset=handle_preset,
-                deep_social=deep_social,
-                include_domains=include_domains,
-                include_handles=include_handles,
-                force_refresh=force_refresh,
-            )
+            try:
+                batch = await self.check_batch(
+                    cleaned[start : start + size],
+                    tlds=tlds,
+                    handles=handles,
+                    tld_preset=tld_preset,
+                    handle_preset=handle_preset,
+                    deep_social=deep_social,
+                    include_domains=include_domains,
+                    include_handles=include_handles,
+                    force_refresh=force_refresh,
+                )
+            except DotslugError as exc:
+                if parts:
+                    exc.completed_usage = _merge_batches(parts).usage
+                raise
             parts.append((dict(batch.data), batch.usage))
         return _merge_batches(parts)

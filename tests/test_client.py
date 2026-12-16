@@ -294,6 +294,34 @@ def test_refund_status_header_and_batch_severity() -> None:
     assert exc_info.value.usage.plan == "prepaid"
     assert exc_info.value.usage.units_charged == 3
     assert exc_info.value.usage.refund_status == "refund_uncertain"
+    assert exc_info.value.completed_usage is None
+
+    chunk_calls = 0
+
+    def partial_handler(body: Dict[str, Any]) -> httpx.Response:
+        nonlocal chunk_calls
+        chunk_calls += 1
+        if chunk_calls == 1:
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers={"X-Dotslug-Plan": "prepaid", "X-Dotslug-Units-Charged": "50", "X-Dotslug-Refund-Status": "debit_uncertain"},
+            )
+        return httpx.Response(
+            402,
+            json=structured("quota_exceeded"),
+            headers={"X-Dotslug-Plan": "prepaid", "X-Dotslug-Remaining": "0", "X-Dotslug-Refund-Status": "open"},
+        )
+
+    partial_client, _ = make_client(partial_handler)
+    with partial_client:
+        with pytest.raises(InsufficientCreditsError) as partial_exc:
+            partial_client.check_all([f"p{i}" for i in range(75)])
+    assert partial_exc.value.usage is not None
+    assert partial_exc.value.usage.refund_status == "open"
+    assert partial_exc.value.completed_usage is not None
+    assert partial_exc.value.completed_usage.units_charged == 50
+    assert partial_exc.value.completed_usage.refund_status == "debit_uncertain"
 
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
