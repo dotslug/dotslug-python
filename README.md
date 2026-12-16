@@ -110,7 +110,9 @@ from dotslug import (
 
 with DotslugClient() as client:
     try:
-        result = client.check("launchgrid", deep_social=True)
+        # Pair deep_social=True with handle_preset="all" (or "social"/"creator" or explicit deep handles);
+        # passing deep_social=True alone with default/"core"/"dev" handles resolves 0 deep handles (1 unit).
+        result = client.check("launchgrid", handle_preset="all", deep_social=True)
     except AuthenticationError as exc:
         print("Check API key:", exc.code, exc.account_url)
     except InsufficientCreditsError as exc:

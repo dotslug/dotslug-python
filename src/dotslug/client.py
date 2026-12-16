@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, Iterator, List, Mapping, Optional, Sequence
@@ -208,17 +209,67 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
     return data
 
 
-def _is_valid_single_result(data: Any) -> bool:
+def _is_non_negative_finite(value: Any) -> bool:
     return (
-        isinstance(data, dict)
-        and isinstance(data.get("slug"), str)
-        and isinstance(data.get("domains"), list)
-        and isinstance(data.get("handles"), list)
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
     )
 
 
-def _validate_single_response(data: dict[str, Any], usage: Usage) -> dict[str, Any]:
-    if not _is_valid_single_result(data):
+def _is_valid_domain_result(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("domain"), str)
+        and bool(value.get("domain"))
+        and isinstance(value.get("tld"), str)
+        and bool(value.get("tld"))
+        and isinstance(value.get("status"), str)
+        and bool(value.get("status"))
+    )
+
+
+def _is_valid_handle_result(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("platform"), str)
+        and bool(value.get("platform"))
+        and isinstance(value.get("handle"), str)
+        and isinstance(value.get("status"), str)
+        and bool(value.get("status"))
+    )
+
+
+def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> bool:
+    if not isinstance(data, dict):
+        return False
+    query = data.get("query")
+    slug = data.get("slug")
+    checked_at = data.get("checkedAt")
+    domains = data.get("domains")
+    handles = data.get("handles")
+    return (
+        isinstance(query, str)
+        and bool(query.strip())
+        and (expected_name is None or query == expected_name)
+        and isinstance(slug, str)
+        and bool(slug.strip())
+        and isinstance(data.get("summary"), dict)
+        and isinstance(checked_at, str)
+        and bool(checked_at.strip())
+        and _is_non_negative_finite(data.get("durationMs"))
+        and isinstance(domains, list)
+        and all(_is_valid_domain_result(item) for item in domains)
+        and isinstance(handles, list)
+        and all(_is_valid_handle_result(item) for item in handles)
+    )
+
+
+def _validate_single_response(
+    data: dict[str, Any], expected_name: str, usage: Usage
+) -> dict[str, Any]:
+    if not _is_valid_single_result(data, expected_name):
         raise APIError(
             "Unexpected name-check response shape from Dotslug API.",
             status_code=200,
@@ -229,19 +280,25 @@ def _validate_single_response(data: dict[str, Any], usage: Usage) -> dict[str, A
 
 
 def _validate_batch_response(
-    data: dict[str, Any], expected_count: int, usage: Usage
+    data: dict[str, Any], expected_names: Sequence[str], usage: Usage
 ) -> dict[str, Any]:
     results = data.get("results")
     count = data.get("count")
-    valid_count = count is None or count == (len(results) if isinstance(results, list) else -1)
+    expected_count = len(expected_names)
     if (
-        not isinstance(results, list)
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count != expected_count
+        or not _is_non_negative_finite(data.get("durationMs"))
+        or not isinstance(results, list)
         or len(results) != expected_count
-        or not valid_count
-        or not all(_is_valid_single_result(item) for item in results)
+        or not all(
+            _is_valid_single_result(item, expected_name)
+            for item, expected_name in zip(results, expected_names)
+        )
     ):
         raise APIError(
-            f"Unexpected batch response from Dotslug API: expected {expected_count} result(s).",
+            f"Unexpected batch response from Dotslug API: expected {expected_count} ordered result(s).",
             status_code=200,
             usage=usage,
             response_body=data,
@@ -352,28 +409,33 @@ def _pick_higher_refund_status(a: Optional[str], b: Optional[str]) -> Optional[s
     return b if _REFUND_STATUS_RANK.get(b, 0) > _REFUND_STATUS_RANK.get(a, 0) else a
 
 
-def _merge_batches(parts: list[tuple[dict[str, Any], Usage]]) -> BatchResult:
-    results: list[Any] = []
-    duration = 0.0
+def _merge_usage(usages: Sequence[Usage]) -> Usage:
     units: int | None = None
     refund_status: str | None = None
-    for data, usage in parts:
-        results.extend(data["results"])
-        duration += float(data.get("durationMs", 0) or 0)
+    for usage in usages:
         if usage.units_charged is not None:
             units = (units or 0) + usage.units_charged
         refund_status = _pick_higher_refund_status(refund_status, usage.refund_status)
-    last = parts[-1][1]
+    last = usages[-1]
+    return Usage(
+        remaining=last.remaining,
+        plan=last.plan,
+        units_charged=units,
+        refund_status=refund_status,
+        warning=last.warning,
+    )
+
+
+def _merge_batches(parts: list[tuple[dict[str, Any], Usage]]) -> BatchResult:
+    results: list[Any] = []
+    duration = 0.0
+    for data, _usage in parts:
+        results.extend(data["results"])
+        duration += float(data["durationMs"])
     merged: dict[str, Any] = {"results": results, "count": len(results), "durationMs": duration}
     return BatchResult(
         data=merged,  # type: ignore[arg-type]
-        usage=Usage(
-            remaining=last.remaining,
-            plan=last.plan,
-            units_charged=units,
-            refund_status=refund_status,
-            warning=last.warning,
-        ),
+        usage=_merge_usage([usage for _, usage in parts]),
     )
 
 
@@ -479,7 +541,8 @@ class DotslugClient(_BaseDotslugClient):
         force_refresh: bool | None = None,
     ) -> CheckResult:
         """Check one name across domains and handles (``POST /api/v1/check``)."""
-        body = {"name": _require_name(name)}
+        cleaned_name = _require_name(name)
+        body = {"name": cleaned_name}
         body.update(
             _options(
                 tlds=tlds,
@@ -493,7 +556,7 @@ class DotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = self._post(body)
-        return CheckResult(data=_validate_single_response(data, usage), usage=usage)  # type: ignore[arg-type]
+        return CheckResult(data=_validate_single_response(data, cleaned_name, usage), usage=usage)  # type: ignore[arg-type]
 
     def check_batch(
         self,
@@ -526,7 +589,7 @@ class DotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = self._post(body)
-        return BatchResult(data=_validate_batch_response(data, len(cleaned), usage), usage=usage)  # type: ignore[arg-type]
+        return BatchResult(data=_validate_batch_response(data, cleaned, usage), usage=usage)  # type: ignore[arg-type]
 
     def check_all(
         self,
@@ -550,6 +613,7 @@ class DotslugClient(_BaseDotslugClient):
         cleaned = _require_names(names)
         size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
+        usages: list[Usage] = []
         for start in range(0, len(cleaned), size):
             try:
                 batch = self.check_batch(
@@ -564,10 +628,11 @@ class DotslugClient(_BaseDotslugClient):
                     force_refresh=force_refresh,
                 )
             except DotslugError as exc:
-                if parts:
-                    exc.completed_usage = _merge_batches(parts).usage
+                if usages:
+                    exc.completed_usage = _merge_usage(usages)
                 raise
             parts.append((dict(batch.data), batch.usage))
+            usages.append(batch.usage)
         return _merge_batches(parts)
 
 
@@ -630,7 +695,8 @@ class AsyncDotslugClient(_BaseDotslugClient):
         force_refresh: bool | None = None,
     ) -> CheckResult:
         """Check one name across domains and handles (``POST /api/v1/check``)."""
-        body = {"name": _require_name(name)}
+        cleaned_name = _require_name(name)
+        body = {"name": cleaned_name}
         body.update(
             _options(
                 tlds=tlds,
@@ -644,7 +710,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = await self._post(body)
-        return CheckResult(data=_validate_single_response(data, usage), usage=usage)  # type: ignore[arg-type]
+        return CheckResult(data=_validate_single_response(data, cleaned_name, usage), usage=usage)  # type: ignore[arg-type]
 
     async def check_batch(
         self,
@@ -677,7 +743,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = await self._post(body)
-        return BatchResult(data=_validate_batch_response(data, len(cleaned), usage), usage=usage)  # type: ignore[arg-type]
+        return BatchResult(data=_validate_batch_response(data, cleaned, usage), usage=usage)  # type: ignore[arg-type]
 
     async def check_all(
         self,
@@ -697,6 +763,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
         cleaned = _require_names(names)
         size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
+        usages: list[Usage] = []
         for start in range(0, len(cleaned), size):
             try:
                 batch = await self.check_batch(
@@ -711,8 +778,9 @@ class AsyncDotslugClient(_BaseDotslugClient):
                     force_refresh=force_refresh,
                 )
             except DotslugError as exc:
-                if parts:
-                    exc.completed_usage = _merge_batches(parts).usage
+                if usages:
+                    exc.completed_usage = _merge_usage(usages)
                 raise
             parts.append((dict(batch.data), batch.usage))
+            usages.append(batch.usage)
         return _merge_batches(parts)

@@ -365,6 +365,26 @@ def test_refund_status_header_and_batch_severity() -> None:
     assert net_exc.value.completed_usage is not None
     assert net_exc.value.completed_usage.units_charged == 50
 
+    dup_client, _ = make_client(
+        lambda _body: httpx.Response(
+            200,
+            json={"results": [name_response("a"), name_response("a")], "count": 2, "durationMs": 5},
+        )
+    )
+    with dup_client:
+        with pytest.raises(APIError):
+            dup_client.check_batch(["a", "b"])
+
+    bad_duration_client, _ = make_client(
+        lambda _body: httpx.Response(
+            200,
+            json={**name_response("a"), "durationMs": True},
+        )
+    )
+    with bad_duration_client:
+        with pytest.raises(APIError):
+            bad_duration_client.check("a")
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {
