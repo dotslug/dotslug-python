@@ -8,14 +8,16 @@ Check candidate brand names across **30 curated TLDs** (+ any ICANN TLD) and **3
 
 ## Installation
 
-```bash
-pip install dotslug
-```
-
-Until `0.1.0` is published to PyPI, install directly from GitHub:
+Install directly from GitHub (`0.1.0` on PyPI `dotslug` is pending Trusted Publisher release):
 
 ```bash
 pip install git+https://github.com/dotslug/dotslug-python
+```
+
+Once `0.1.0` is released to PyPI:
+
+```bash
+# pip install dotslug
 ```
 
 Requires Python 3.9+ and `httpx>=0.27`.
@@ -165,7 +167,7 @@ def check_candidate_names(names: list[str]) -> list[dict]:
 - **Free key**: 100 non-expiring signup units, batch <= 5, 20 req/min
 - **Prepaid packs**: Launch `$5` = 2,500 units · Builder `$19` = 12,000 units · Scale `$49` = 40,000 units (batch <= 50)
 - **Metering**: Core 1 unit/name · Extended (>10 TLDs, >8 non-deep handles, or `force_refresh=True`) 2 units/name · Deep Social (`deep_social=True`) 3 units/name (4 with Extended) · all-uncertain = 0 units
-- **Links**: [Homepage](https://dotslug.com) · [Docs](https://dotslug.com/docs) · [OpenAPI](https://dotslug.com/openapi.json) · [Pricing](https://dotslug.com/pricing) · [API Keys](https://dotslug.com/account) · [MCP](https://dotslug.com/mcp) ([Setup](https://dotslug.com/mcp-server)) · CLI `npx dotslug` ([github.com/dotslug/dotslug](https://github.com/dotslug/dotslug))
+- **Links**: [Homepage](https://dotslug.com) · [Docs](https://dotslug.com/docs) · [OpenAPI](https://dotslug.com/openapi.json) · [Pricing](https://dotslug.com/pricing) · [API Keys](https://dotslug.com/account) · [MCP](https://dotslug.com/mcp) ([Setup](https://dotslug.com/mcp-server)) · CLI `npx github:dotslug/dotslug` ([github.com/dotslug/dotslug](https://github.com/dotslug/dotslug))
 
 ## License
 
