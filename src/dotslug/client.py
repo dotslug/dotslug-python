@@ -160,7 +160,12 @@ def _build_api_exception(response: httpx.Response) -> APIError:
         kwargs = {}
         response_body = body if body is not None else (response.text or None)
 
-    kwargs.update(status_code=status_code, retry_after=retry_after, response_body=response_body)
+    kwargs.update(
+        status_code=status_code,
+        retry_after=retry_after,
+        usage=Usage.from_headers(response.headers),
+        response_body=response_body,
+    )
 
     if status_code == 401:
         return AuthenticationError(message, **kwargs)
@@ -180,12 +185,14 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
         raise APIError(
             f"Dotslug API returned invalid JSON (HTTP {response.status_code}).",
             status_code=response.status_code,
+            usage=Usage.from_headers(response.headers),
             response_body=response.text[:200] or None,
         ) from exc
     if not isinstance(data, dict):
         raise APIError(
             f"Unexpected response from Dotslug API: expected a JSON object, got {type(data).__name__}.",
             status_code=response.status_code,
+            usage=Usage.from_headers(response.headers),
             response_body=data,
         )
     return data

@@ -276,6 +276,25 @@ def test_refund_status_header_and_batch_severity() -> None:
         merged = client.check_all([f"n{i}" for i in range(160)])
     assert merged.usage.refund_status == "debit_uncertain"
 
+    err_client, _ = make_client(
+        lambda _body: httpx.Response(
+            500,
+            json={"error": {"code": "internal_error", "message": "Settlement timed out."}},
+            headers={
+                "X-Dotslug-Plan": "prepaid",
+                "X-Dotslug-Units-Charged": "3",
+                "X-Dotslug-Refund-Status": "refund_uncertain",
+            },
+        )
+    )
+    with err_client:
+        with pytest.raises(APIError) as exc_info:
+            err_client.check("launchgrid")
+    assert exc_info.value.usage is not None
+    assert exc_info.value.usage.plan == "prepaid"
+    assert exc_info.value.usage.units_charged == 3
+    assert exc_info.value.usage.refund_status == "refund_uncertain"
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {

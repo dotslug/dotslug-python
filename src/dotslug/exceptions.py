@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .client import Usage
 
 
 class DotslugError(Exception):
@@ -21,6 +24,7 @@ class DotslugError(Exception):
         requested_units: int | None = None,
         recommended_pack: str | None = None,
         retry_after: int | None = None,
+        usage: Usage | None = None,
         response_body: Any = None,
     ) -> None:
         super().__init__(message)
@@ -34,6 +38,7 @@ class DotslugError(Exception):
         self.requested_units = requested_units
         self.recommended_pack = recommended_pack
         self.retry_after = retry_after
+        self.usage = usage
         self.response_body = response_body
 
     def __str__(self) -> str:
