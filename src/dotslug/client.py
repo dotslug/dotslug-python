@@ -232,10 +232,10 @@ _VALID_TLD_RE = re.compile(r"[a-z]{2,24}")
 _UTC_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 _ASCII_PRINTABLE_URL_RE = re.compile(r"[\x21-\x7e]+")
 _RAW_HTTP_AUTH_RE = re.compile(r"https?://([^/?#]+)(?:[/?#]|$)", re.IGNORECASE)
-_HOST_RE = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
-)
+_DNS_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_NUMERIC_OR_HEX_LABEL_RE = re.compile(r"(?:\d+|0x[0-9a-fA-F]+)", re.IGNORECASE)
 _NUMERIC_DOT_RE = re.compile(r"[\d.]+")
+_STRICT_IPV4_RE = re.compile(r"(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}")
 _SUMMARY_FIELDS = (
     "availableDomains",
     "takenDomains",
@@ -260,6 +260,26 @@ def _is_non_negative_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_SAFE_INT
 
 
+def _is_valid_ipv4(host: str) -> bool:
+    if not _STRICT_IPV4_RE.fullmatch(host):
+        return False
+    try:
+        ipaddress.IPv4Address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_valid_dns_host(host: str) -> bool:
+    trimmed = host[:-1] if host.endswith(".") else host
+    if not trimmed or len(trimmed) > 253 or ".." in trimmed:
+        return False
+    labels = trimmed.split(".")
+    if not all(_DNS_LABEL_RE.fullmatch(label) for label in labels):
+        return False
+    return not _NUMERIC_OR_HEX_LABEL_RE.fullmatch(labels[-1])
+
+
 def _is_http_url(value: Any) -> bool:
     if not isinstance(value, str) or not _ASCII_PRINTABLE_URL_RE.fullmatch(value):
         return False
@@ -275,6 +295,8 @@ def _is_http_url(value: Any) -> bool:
         if close_idx <= 1:
             return False
         raw_host = authority[: close_idx + 1]
+        if "%" in raw_host:
+            return False
         rest = authority[close_idx + 1 :]
         if rest:
             if not re.fullmatch(r":\d+", rest):
@@ -301,7 +323,7 @@ def _is_http_url(value: Any) -> bool:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
     host = parsed.hostname
-    if not host:
+    if not host or "%" in host:
         return False
     if raw_host.startswith("["):
         try:
@@ -309,12 +331,10 @@ def _is_http_url(value: Any) -> bool:
         except ValueError:
             return False
     elif _NUMERIC_DOT_RE.fullmatch(raw_host) or _NUMERIC_DOT_RE.fullmatch(host):
-        try:
-            ipaddress.IPv4Address(raw_host)
-            ipaddress.IPv4Address(host)
-        except ValueError:
-            return False
-    elif not _HOST_RE.fullmatch(raw_host) or not _HOST_RE.fullmatch(host):
+        return _is_valid_ipv4(raw_host) and _is_valid_ipv4(host)
+    elif _is_valid_ipv4(raw_host) and _is_valid_ipv4(host):
+        return True
+    elif not _is_valid_dns_host(raw_host) or not _is_valid_dns_host(host):
         return False
     return port is None or 1 <= port <= 65535
 
