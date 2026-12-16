@@ -243,6 +243,11 @@ def test_check_all_chunks_by_50_and_10_with_deep_social() -> None:
 
     client, rec = make_client()
     with client:
+        client.check_all(names[:12], handles=["instagram"])
+    assert [len(b["names"]) for b in rec.bodies] == [10, 2]
+
+    client, rec = make_client()
+    with client:
         client.check_all(names[:7], chunk_size=3)
     assert [len(b["names"]) for b in rec.bodies] == [3, 3, 1]
 

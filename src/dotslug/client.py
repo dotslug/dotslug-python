@@ -25,6 +25,7 @@ API_KEY_ENV = "DOTSLUG_API_KEY"
 
 MAX_BATCH_SIZE = 50
 MAX_DEEP_SOCIAL_BATCH_SIZE = 10
+DEEP_SOCIAL_PLATFORMS = frozenset({"producthunt", "instagram", "reddit", "linkedin"})
 
 
 # --------------------------------------------------------------------------- results
@@ -247,8 +248,27 @@ def _options(
     return body
 
 
-def _chunk_size(deep_social: bool | None, chunk_size: int | None) -> int:
-    limit = MAX_DEEP_SOCIAL_BATCH_SIZE if deep_social else MAX_BATCH_SIZE
+def _has_deep_social_targets(
+    deep_social: bool | None,
+    handles: Sequence[HandlePlatform] | Sequence[str] | None,
+) -> bool:
+    if deep_social:
+        return True
+    if not handles:
+        return False
+    return any(str(item).strip().lower() in DEEP_SOCIAL_PLATFORMS for item in handles)
+
+
+def _chunk_size(
+    deep_social: bool | None,
+    handles: Sequence[HandlePlatform] | Sequence[str] | None,
+    chunk_size: int | None,
+) -> int:
+    limit = (
+        MAX_DEEP_SOCIAL_BATCH_SIZE
+        if _has_deep_social_targets(deep_social, handles)
+        else MAX_BATCH_SIZE
+    )
     if chunk_size is None:
         return limit
     if not isinstance(chunk_size, int) or chunk_size < 1:
@@ -442,7 +462,7 @@ class DotslugClient(_BaseDotslugClient):
         in order; ``usage.units_charged`` is summed and the other usage fields come from the last batch.
         """
         cleaned = _require_names(names)
-        size = _chunk_size(deep_social, chunk_size)
+        size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         for start in range(0, len(cleaned), size):
             batch = self.check_batch(
@@ -577,7 +597,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
     ) -> BatchResult:
         """Check any number of names, sending sequential batches of 50 (10 with deep_social)."""
         cleaned = _require_names(names)
-        size = _chunk_size(deep_social, chunk_size)
+        size = _chunk_size(deep_social, handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         for start in range(0, len(cleaned), size):
             batch = await self.check_batch(
