@@ -133,11 +133,12 @@ def _int_or_none(value: Any) -> int | None:
 def _build_api_exception(response: httpx.Response) -> APIError:
     status_code = response.status_code
     retry_after = _parse_int(response.headers.get("retry-after"))
+    usage = Usage.from_headers(response.headers)
 
     body: Any = None
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, UnicodeDecodeError, httpx.HTTPError):
         body = None
 
     error_obj = body.get("error") if isinstance(body, dict) else None
@@ -156,15 +157,18 @@ def _build_api_exception(response: httpx.Response) -> APIError:
         }
         response_body: Any = body
     else:
-        text = response.text.strip()
+        try:
+            text = response.text.strip()
+        except (UnicodeDecodeError, httpx.HTTPError):
+            text = ""
         message = text[:200] if text else f"Dotslug API returned HTTP {status_code}."
         kwargs = {}
-        response_body = body if body is not None else (response.text or None)
+        response_body = body if body is not None else (text or None)
 
     kwargs.update(
         status_code=status_code,
         retry_after=retry_after,
-        usage=Usage.from_headers(response.headers),
+        usage=usage,
         response_body=response_body,
     )
 
@@ -180,20 +184,66 @@ def _build_api_exception(response: httpx.Response) -> APIError:
 def _decode(response: httpx.Response) -> dict[str, Any]:
     if response.status_code >= 400:
         raise _build_api_exception(response)
+    usage = Usage.from_headers(response.headers)
     try:
         data = response.json()
-    except ValueError as exc:
+    except (ValueError, UnicodeDecodeError, httpx.HTTPError) as exc:
+        try:
+            raw_preview = response.text[:200] or None
+        except (UnicodeDecodeError, httpx.HTTPError):
+            raw_preview = None
         raise APIError(
             f"Dotslug API returned invalid JSON (HTTP {response.status_code}).",
             status_code=response.status_code,
-            usage=Usage.from_headers(response.headers),
-            response_body=response.text[:200] or None,
+            usage=usage,
+            response_body=raw_preview,
         ) from exc
     if not isinstance(data, dict):
         raise APIError(
             f"Unexpected response from Dotslug API: expected a JSON object, got {type(data).__name__}.",
             status_code=response.status_code,
-            usage=Usage.from_headers(response.headers),
+            usage=usage,
+            response_body=data,
+        )
+    return data
+
+
+def _is_valid_single_result(data: Any) -> bool:
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("slug"), str)
+        and isinstance(data.get("domains"), list)
+        and isinstance(data.get("handles"), list)
+    )
+
+
+def _validate_single_response(data: dict[str, Any], usage: Usage) -> dict[str, Any]:
+    if not _is_valid_single_result(data):
+        raise APIError(
+            "Unexpected name-check response shape from Dotslug API.",
+            status_code=200,
+            usage=usage,
+            response_body=data,
+        )
+    return data
+
+
+def _validate_batch_response(
+    data: dict[str, Any], expected_count: int, usage: Usage
+) -> dict[str, Any]:
+    results = data.get("results")
+    count = data.get("count")
+    valid_count = count is None or count == (len(results) if isinstance(results, list) else -1)
+    if (
+        not isinstance(results, list)
+        or len(results) != expected_count
+        or not valid_count
+        or not all(_is_valid_single_result(item) for item in results)
+    ):
+        raise APIError(
+            f"Unexpected batch response from Dotslug API: expected {expected_count} result(s).",
+            status_code=200,
+            usage=usage,
             response_body=data,
         )
     return data
@@ -308,7 +358,7 @@ def _merge_batches(parts: list[tuple[dict[str, Any], Usage]]) -> BatchResult:
     units: int | None = None
     refund_status: str | None = None
     for data, usage in parts:
-        results.extend(data.get("results", []))
+        results.extend(data["results"])
         duration += float(data.get("durationMs", 0) or 0)
         if usage.units_charged is not None:
             units = (units or 0) + usage.units_charged
@@ -405,8 +455,15 @@ class DotslugClient(_BaseDotslugClient):
             self._client.close()
 
     def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], Usage]:
-        response = self._client.post(f"{self._base_url}{CHECK_PATH}", json=body, headers=self._headers)
-        return _decode(response), Usage.from_headers(response.headers)
+        try:
+            response = self._client.post(f"{self._base_url}{CHECK_PATH}", json=body, headers=self._headers)
+            return _decode(response), Usage.from_headers(response.headers)
+        except DotslugError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise DotslugError(f"Dotslug request timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise DotslugError(f"Dotslug request failed: {exc}") from exc
 
     def check(
         self,
@@ -436,7 +493,7 @@ class DotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = self._post(body)
-        return CheckResult(data=data, usage=usage)  # type: ignore[arg-type]
+        return CheckResult(data=_validate_single_response(data, usage), usage=usage)  # type: ignore[arg-type]
 
     def check_batch(
         self,
@@ -469,7 +526,7 @@ class DotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = self._post(body)
-        return BatchResult(data=data, usage=usage)  # type: ignore[arg-type]
+        return BatchResult(data=_validate_batch_response(data, len(cleaned), usage), usage=usage)  # type: ignore[arg-type]
 
     def check_all(
         self,
@@ -547,10 +604,17 @@ class AsyncDotslugClient(_BaseDotslugClient):
             await self._client.aclose()
 
     async def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], Usage]:
-        response = await self._client.post(
-            f"{self._base_url}{CHECK_PATH}", json=body, headers=self._headers
-        )
-        return _decode(response), Usage.from_headers(response.headers)
+        try:
+            response = await self._client.post(
+                f"{self._base_url}{CHECK_PATH}", json=body, headers=self._headers
+            )
+            return _decode(response), Usage.from_headers(response.headers)
+        except DotslugError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise DotslugError(f"Dotslug request timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise DotslugError(f"Dotslug request failed: {exc}") from exc
 
     async def check(
         self,
@@ -580,7 +644,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = await self._post(body)
-        return CheckResult(data=data, usage=usage)  # type: ignore[arg-type]
+        return CheckResult(data=_validate_single_response(data, usage), usage=usage)  # type: ignore[arg-type]
 
     async def check_batch(
         self,
@@ -613,7 +677,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
             )
         )
         data, usage = await self._post(body)
-        return BatchResult(data=data, usage=usage)  # type: ignore[arg-type]
+        return BatchResult(data=_validate_batch_response(data, len(cleaned), usage), usage=usage)  # type: ignore[arg-type]
 
     async def check_all(
         self,

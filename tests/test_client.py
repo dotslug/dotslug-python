@@ -323,6 +323,48 @@ def test_refund_status_header_and_batch_severity() -> None:
     assert partial_exc.value.completed_usage.units_charged == 50
     assert partial_exc.value.completed_usage.refund_status == "debit_uncertain"
 
+    trunc_calls = 0
+
+    def truncated_handler(body: Dict[str, Any]) -> httpx.Response:
+        nonlocal trunc_calls
+        trunc_calls += 1
+        if trunc_calls == 1:
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers={"X-Dotslug-Units-Charged": "50", "X-Dotslug-Refund-Status": "refund_uncertain"},
+            )
+        return httpx.Response(200, json={"results": [name_response("only_one")], "count": 1, "durationMs": 5})
+
+    trunc_client, _ = make_client(truncated_handler)
+    with trunc_client:
+        with pytest.raises(APIError) as trunc_exc:
+            trunc_client.check_all([f"t{i}" for i in range(75)])
+    assert trunc_exc.value.completed_usage is not None
+    assert trunc_exc.value.completed_usage.units_charged == 50
+    assert trunc_exc.value.completed_usage.refund_status == "refund_uncertain"
+
+    net_calls = 0
+
+    def transport_err_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal net_calls
+        net_calls += 1
+        body = json.loads(request.content)
+        if net_calls == 1:
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers={"X-Dotslug-Units-Charged": "50"},
+            )
+        raise httpx.ConnectError("connection reset", request=request)
+
+    net_client = DotslugClient(transport=httpx.MockTransport(transport_err_handler))
+    with net_client:
+        with pytest.raises(DotslugError) as net_exc:
+            net_client.check_all([f"c{i}" for i in range(75)])
+    assert net_exc.value.completed_usage is not None
+    assert net_exc.value.completed_usage.units_charged == 50
+
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:
     error = {
