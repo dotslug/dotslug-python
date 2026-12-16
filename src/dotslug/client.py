@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Iterator, List, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -210,6 +212,16 @@ def _decode(response: httpx.Response) -> dict[str, Any]:
 
 
 _VALID_STATUSES = frozenset({"available", "taken", "uncertain"})
+_VALID_DOMAIN_METHODS = frozenset({"rdap", "whois", "dns", "upstream", "cache"})
+_VALID_HANDLE_METHODS = frozenset({"http", "registry", "api", "xfeed", "h" + "op", "proxy", "cache", "skipped"})
+_SUMMARY_FIELDS = (
+    "availableDomains",
+    "takenDomains",
+    "uncertainDomains",
+    "availableHandles",
+    "takenHandles",
+    "uncertainHandles",
+)
 
 
 def _is_non_negative_finite(value: Any) -> bool:
@@ -222,51 +234,107 @@ def _is_non_negative_finite(value: Any) -> bool:
     return math.isfinite(fval) and fval >= 0
 
 
-def _is_valid_domain_result(value: Any) -> bool:
+def _is_non_negative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_http_url(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _is_iso_datetime(value: Any) -> bool:
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def _is_valid_quote(value: Any) -> bool:
     return (
         isinstance(value, dict)
-        and isinstance(value.get("domain"), str)
+        and isinstance(value.get("registrar"), str)
+        and bool(value.get("registrar"))
+        and isinstance(value.get("registrarName"), str)
+        and bool(value.get("registrarName"))
+        and isinstance(value.get("tld"), str)
+        and bool(value.get("tld"))
+        and _is_non_negative_finite(value.get("firstYearUsd"))
+        and _is_non_negative_finite(value.get("renewalUsd"))
+        and value.get("currency") == "USD"
+        and isinstance(value.get("atCost"), bool)
+        and _is_http_url(value.get("buyUrl"))
+        and ("note" not in value or isinstance(value["note"], str))
+    )
+
+
+def _is_valid_summary(value: Any) -> bool:
+    return isinstance(value, dict) and all(_is_non_negative_int(value.get(k)) for k in _SUMMARY_FIELDS)
+
+
+def _is_valid_domain_result(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    status = value.get("status")
+    method = value.get("method")
+    registrars = value.get("registrars")
+    return (
+        isinstance(value.get("domain"), str)
         and bool(value.get("domain"))
         and isinstance(value.get("tld"), str)
         and bool(value.get("tld"))
-        and value.get("status") in _VALID_STATUSES
-        and isinstance(value.get("method"), str)
-        and bool(value.get("method"))
+        and isinstance(status, str)
+        and status in _VALID_STATUSES
+        and isinstance(method, str)
+        and method in _VALID_DOMAIN_METHODS
         and isinstance(value.get("cached"), bool)
-        and isinstance(value.get("checkedAt"), str)
-        and bool(value.get("checkedAt").strip())
+        and _is_iso_datetime(value.get("checkedAt"))
         and _is_non_negative_finite(value.get("latencyMs"))
-        and isinstance(value.get("registrars"), list)
-        and all(isinstance(q, dict) for q in value["registrars"])
+        and isinstance(registrars, list)
+        and all(_is_valid_quote(q) for q in registrars)
         and "cheapestFirstYear" in value
-        and (value["cheapestFirstYear"] is None or isinstance(value["cheapestFirstYear"], dict))
+        and (value["cheapestFirstYear"] is None or _is_valid_quote(value["cheapestFirstYear"]))
         and "cheapestRenewal" in value
-        and (value["cheapestRenewal"] is None or isinstance(value["cheapestRenewal"], dict))
+        and (value["cheapestRenewal"] is None or _is_valid_quote(value["cheapestRenewal"]))
         and "vaneformSlug" in value
         and (value["vaneformSlug"] is None or isinstance(value["vaneformSlug"], str))
         and "vaneformUrl" in value
-        and (value["vaneformUrl"] is None or isinstance(value["vaneformUrl"], str))
+        and (value["vaneformUrl"] is None or _is_http_url(value["vaneformUrl"]))
+        and ("reason" not in value or isinstance(value["reason"], str))
     )
 
 
 def _is_valid_handle_result(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    status = value.get("status")
+    method = value.get("method")
     return (
-        isinstance(value, dict)
-        and isinstance(value.get("platform"), str)
+        isinstance(value.get("platform"), str)
         and bool(value.get("platform"))
         and isinstance(value.get("platformLabel"), str)
         and bool(value.get("platformLabel"))
         and isinstance(value.get("handle"), str)
         and bool(value.get("handle"))
-        and value.get("status") in _VALID_STATUSES
-        and isinstance(value.get("profileUrl"), str)
-        and bool(value.get("profileUrl"))
-        and isinstance(value.get("method"), str)
-        and bool(value.get("method"))
+        and isinstance(status, str)
+        and status in _VALID_STATUSES
+        and _is_http_url(value.get("profileUrl"))
+        and isinstance(method, str)
+        and method in _VALID_HANDLE_METHODS
         and isinstance(value.get("cached"), bool)
-        and isinstance(value.get("checkedAt"), str)
-        and bool(value.get("checkedAt").strip())
+        and _is_iso_datetime(value.get("checkedAt"))
         and _is_non_negative_finite(value.get("latencyMs"))
+        and ("category" not in value or isinstance(value["category"], str))
+        and ("tier" not in value or isinstance(value["tier"], str))
+        and ("reason" not in value or isinstance(value["reason"], str))
     )
 
 
@@ -275,7 +343,6 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         return False
     query = data.get("query")
     slug = data.get("slug")
-    checked_at = data.get("checkedAt")
     domains = data.get("domains")
     handles = data.get("handles")
     return (
@@ -284,14 +351,19 @@ def _is_valid_single_result(data: Any, expected_name: Optional[str] = None) -> b
         and (expected_name is None or query == expected_name)
         and isinstance(slug, str)
         and bool(slug.strip())
-        and isinstance(data.get("summary"), dict)
-        and isinstance(checked_at, str)
-        and bool(checked_at.strip())
+        and "requestedTld" in data
+        and (
+            data["requestedTld"] is None
+            or (isinstance(data["requestedTld"], str) and bool(data["requestedTld"]))
+        )
+        and _is_valid_summary(data.get("summary"))
+        and _is_iso_datetime(data.get("checkedAt"))
         and _is_non_negative_finite(data.get("durationMs"))
         and isinstance(domains, list)
         and all(_is_valid_domain_result(item) for item in domains)
         and isinstance(handles, list)
         and all(_is_valid_handle_result(item) for item in handles)
+        and ("meta" not in data or isinstance(data["meta"], dict))
     )
 
 
@@ -398,22 +470,28 @@ def _options(
 def _has_deep_social_targets(
     deep_social: bool | None,
     handles: Sequence[HandlePlatform] | Sequence[str] | None,
+    handle_preset: HandlePreset | str | None,
+    include_handles: bool | None,
 ) -> bool:
-    if deep_social:
-        return True
-    if not handles:
+    if include_handles is False:
         return False
-    return any(str(item).strip().lower() in DEEP_SOCIAL_PLATFORMS for item in handles)
+    if handles is not None:
+        return any(str(item).strip().lower() in DEEP_SOCIAL_PLATFORMS for item in handles)
+    if handle_preset is not None:
+        return bool(deep_social) and handle_preset in ("creator", "social", "all")
+    return False
 
 
 def _chunk_size(
     deep_social: bool | None,
     handles: Sequence[HandlePlatform] | Sequence[str] | None,
+    handle_preset: HandlePreset | str | None,
+    include_handles: bool | None,
     chunk_size: int | None,
 ) -> int:
     limit = (
         MAX_DEEP_SOCIAL_BATCH_SIZE
-        if _has_deep_social_targets(deep_social, handles)
+        if _has_deep_social_targets(deep_social, handles, handle_preset, include_handles)
         else MAX_BATCH_SIZE
     )
     if chunk_size is None:
@@ -640,7 +718,7 @@ class DotslugClient(_BaseDotslugClient):
         in order; ``usage.units_charged`` is summed and the other usage fields come from the last batch.
         """
         cleaned = _require_names(names)
-        size = _chunk_size(deep_social, handles, chunk_size)
+        size = _chunk_size(deep_social, handles, handle_preset, include_handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         usages: list[Usage] = []
         for start in range(0, len(cleaned), size):
@@ -790,7 +868,7 @@ class AsyncDotslugClient(_BaseDotslugClient):
     ) -> BatchResult:
         """Check any number of names, sending sequential batches of 50 (10 with deep_social)."""
         cleaned = _require_names(names)
-        size = _chunk_size(deep_social, handles, chunk_size)
+        size = _chunk_size(deep_social, handles, handle_preset, include_handles, chunk_size)
         parts: list[tuple[dict[str, Any], Usage]] = []
         usages: list[Usage] = []
         for start in range(0, len(cleaned), size):

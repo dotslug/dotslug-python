@@ -237,9 +237,19 @@ def test_check_all_chunks_by_50_and_10_with_deep_social() -> None:
 
     client, rec = make_client()
     with client:
-        client.check_all(names[:25], deep_social=True)
+        client.check_all(names[:25], handle_preset="all", deep_social=True)
     assert [len(b["names"]) for b in rec.bodies] == [10, 10, 5]
     assert all(b["deepSocial"] is True for b in rec.bodies)
+
+    client, rec = make_client()
+    with client:
+        client.check_all(names[:25], deep_social=True)
+    assert [len(b["names"]) for b in rec.bodies] == [25]
+
+    client, rec = make_client()
+    with client:
+        client.check_all(names[:25], handle_preset="all", deep_social=True, include_handles=False)
+    assert [len(b["names"]) for b in rec.bodies] == [25]
 
     client, rec = make_client()
     with client:
@@ -421,6 +431,31 @@ def test_refund_status_header_and_batch_severity() -> None:
     with bad_nested_client:
         with pytest.raises(APIError):
             bad_nested_client.check("a")
+
+    unhashable_calls = 0
+
+    def unhashable_handler(body: Dict[str, Any]) -> httpx.Response:
+        nonlocal unhashable_calls
+        unhashable_calls += 1
+        if unhashable_calls == 1:
+            return httpx.Response(
+                200,
+                json={"results": [name_response(n) for n in body["names"]], "count": len(body["names"]), "durationMs": 5},
+                headers={"X-Dotslug-Units-Charged": "50"},
+            )
+        bad = name_response(body["names"][0])
+        bad["domains"][0]["status"] = []
+        return httpx.Response(
+            200,
+            json={"results": [bad, *[name_response(n) for n in body["names"][1:]]], "count": len(body["names"]), "durationMs": 5},
+        )
+
+    unhashable_client, _ = make_client(unhashable_handler)
+    with unhashable_client:
+        with pytest.raises(APIError) as unhashable_exc:
+            unhashable_client.check_all([f"u{i}" for i in range(75)])
+    assert unhashable_exc.value.completed_usage is not None
+    assert unhashable_exc.value.completed_usage.units_charged == 50
 
 
 def structured(code: str, **extra: Any) -> Dict[str, Any]:

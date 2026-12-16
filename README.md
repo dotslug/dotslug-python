@@ -72,7 +72,7 @@ asyncio.run(main())
 
 ## Batch Checking & Chunking
 
-`check_batch` checks up to 50 names in one `POST /api/v1/check` call (anonymous <= 3, free key <= 5, prepaid <= 50, or <= 10 with `deep_social=True`). `check_all` automatically chunks longer lists into sequential batches and merges the results:
+`check_batch` checks up to 50 names in one `POST /api/v1/check` call (anonymous <= 3, free key <= 5, prepaid <= 50, or <= 10 when resolved handles include Deep Social platforms `producthunt`, `instagram`, `reddit`, `linkedin`). `check_all` automatically chunks longer lists into sequential batches and merges the results:
 
 ```python
 from dotslug import DotslugClient, available_domains
@@ -168,7 +168,7 @@ def check_candidate_names(names: list[str]) -> list[dict]:
 - **Anonymous**: 15 units / 24h per IP, batch <= 3 (no API key required)
 - **Free key**: 100 non-expiring signup units, batch <= 5, 20 req/min
 - **Prepaid packs**: Launch `$5` = 2,500 units · Builder `$19` = 12,000 units · Scale `$49` = 40,000 units (batch <= 50)
-- **Metering**: Based on resolved targets — Core (`<= 10` TLDs, `<= 8` non-deep handles, cached, zero deep targets) = 1 unit/name · Extended (`> 10` TLDs, `> 8` non-deep handles, or `force_refresh=True`) = 2 units/name (also applies if `deep_social=True` is sent alongside Extended TLDs/options while zero deep handles resolve, e.g. with default/`"core"`/`"dev"` handles or `include_handles=False`) · Deep Social (resolved handles include any of `producthunt`, `instagram`, `reddit`, `linkedin` via `handle_preset="all"|"social"|"creator"` + `deep_social=True`, or via explicit deep `handles`) = 3 units/name (4 with Extended) · all-uncertain = 0 units (`X-Dotslug-Refund-Status` reports unresolved settlement)
+- **Metering (by resolved targets)**: Core (`<= 10` TLDs, `<= 8` non-deep handles, cached, zero deep targets) = 1 unit/name · Extended (`> 10` TLDs, `> 8` non-deep handles, or `force_refresh=True`, including requests with zero resolved deep targets) = 2 units/name · Deep Social (when resolved handles include `producthunt`, `instagram`, `reddit`, or `linkedin` via `handle_preset="all"|"social"|"creator"` + `deep_social=True`, or via explicit deep `handles`; max 10 names/batch) = 3 units/name (4 with Extended) · confirmed all-uncertain = 0 units (`X-Dotslug-Refund-Status` reports unresolved settlement)
 - **Links**: [Homepage](https://dotslug.com) · [Docs](https://dotslug.com/docs) · [OpenAPI](https://dotslug.com/openapi.json) · [Pricing](https://dotslug.com/pricing) · [API Keys](https://dotslug.com/account) · [MCP](https://dotslug.com/mcp) ([Setup](https://dotslug.com/mcp-server)) · CLI `npx github:dotslug/dotslug` ([github.com/dotslug/dotslug](https://github.com/dotslug/dotslug))
 
 ## License
